@@ -426,6 +426,7 @@ def create_sequence(
     theme: str | None = None,
     vocal_assignments: dict[str, str] | None = None,
     show_name: str | None = None,
+    dynamics: dict | None = None,
 ) -> dict:
     """Create an xLights sequence from a music file.
 
@@ -446,6 +447,9 @@ def create_sequence(
         show_name: Which show folder to generate the sequence in (e.g., "christmas",
             "halloween"). If omitted and multiple shows exist, returns available
             shows so you can ask the user which one to use.
+        dynamics: Optional amplitude-dynamics config. None keeps the legacy
+            full-brightness output. Pass a preset (e.g. {"preset": "dynamic"})
+            plus coverage_tiers, relay_models, display_models, and thresholds.
     """
     from xlights_mcp.sequencer.engine import generate_sequence
 
@@ -469,6 +473,7 @@ def create_sequence(
         theme=theme,
         audio_config=config.audio,
         vocal_assignments=vocal_assignments,
+        dynamics=dynamics,
     )
     return result
 
