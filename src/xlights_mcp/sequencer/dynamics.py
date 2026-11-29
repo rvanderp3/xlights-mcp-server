@@ -8,8 +8,10 @@ roles and anchor tiers arrive as data.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from xlights_mcp.audio.spectrum import SpectrumAnalysis
 
@@ -37,12 +39,14 @@ class IntensityCurve(BaseModel):
         raw = np.asarray(spectrum.rms_energy, dtype=float)
         if raw.size == 0:
             return cls(times=[], levels=[])
-        lo, hi = np.percentile(raw, [5, 95])
-        norm = np.clip((raw - lo) / (hi - lo + 1e-8), 0.0, 1.0)
+        # Smooth first, then normalize: smoothing the already-normalized curve
+        # compresses its peak below 1.0, so loud passages never reach the top tier.
         if smooth_seconds > 0 and len(spectrum.rms_times) > 1:
             spacing = spectrum.rms_times[1] - spectrum.rms_times[0]
             if spacing > 0:
-                norm = _smooth(norm, max(1, round(smooth_seconds / spacing)))
+                raw = _smooth(raw, max(1, round(smooth_seconds / spacing)))
+        lo, hi = np.percentile(raw, [5, 95])
+        norm = np.clip((raw - lo) / (hi - lo + 1e-8), 0.0, 1.0)
         return cls(times=list(spectrum.rms_times), levels=norm.tolist())
 
     def level(self, t: float) -> float:
@@ -70,9 +74,16 @@ DENSITY_KEYS: set[str] = {
 class CoverageTier(BaseModel):
     """What is active below ``max_level``. ``models=None`` means all models."""
 
-    max_level: float
+    max_level: float = Field(ge=0.0, le=1.01)
     models: list[str] | None = None
     layers: list[int] = Field(default_factory=lambda: [0])
+
+    @field_validator("layers")
+    @classmethod
+    def _layers_nonempty(cls, layers: list[int]) -> list[int]:
+        if not layers:
+            raise ValueError("layers must not be empty")
+        return layers
 
 
 DEFAULT_COVERAGE_TIERS: list[CoverageTier] = [
@@ -85,14 +96,21 @@ DEFAULT_COVERAGE_TIERS: list[CoverageTier] = [
 class DynamicsPolicy(BaseModel):
     """Turns a loudness level into brightness, coverage, density, relay timing."""
 
-    brightness_floor: int = 20
-    density_floor: float = 0.5
+    brightness_floor: int = Field(default=20, ge=0, le=100)
+    density_floor: float = Field(default=0.5, ge=0.0, le=1.0)
     coverage_tiers: list[CoverageTier] = Field(default_factory=list)
     relay_models: list[str] = Field(default_factory=list)
     display_models: list[str] = Field(default_factory=list)
-    relay_threshold: float = 0.35
-    relay_hysteresis: float = 0.10
-    relay_min_dwell_s: float = 2.0
+    relay_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
+    relay_hysteresis: float = Field(default=0.10, ge=0.0, le=1.0)
+    relay_min_dwell_s: float = Field(default=2.0, ge=0.0)
+
+    @field_validator("coverage_tiers")
+    @classmethod
+    def _tiers_ordered(cls, tiers: list[CoverageTier]) -> list[CoverageTier]:
+        if any(b.max_level <= a.max_level for a, b in pairwise(tiers)):
+            raise ValueError("coverage_tiers must be ordered by increasing max_level")
+        return tiers
 
     def brightness(self, level: float) -> int:
         """0..100, the floor at level 0 and 100 at level 1."""
@@ -120,6 +138,9 @@ class DynamicsPolicy(BaseModel):
                 break
         if tier.models:
             models = set(tier.models) & set(all_models)
+            if not models:
+                # Every named anchor is unknown: fall back rather than go dark.
+                models = set(all_models)
         else:
             models = set(all_models)
         return models, set(tier.layers)
@@ -138,7 +159,7 @@ class DynamicsPolicy(BaseModel):
         on = False
         cand = False
         cand_since = 0.0
-        spans: list[list] = []
+        transitions: list[tuple[float, bool]] = []
         steps = round(duration_s / step_s)
         for i in range(steps + 1):
             t = i * step_s
@@ -152,11 +173,21 @@ class DynamicsPolicy(BaseModel):
                 cand_since = t
             if cand != on and (t - cand_since) >= self.relay_min_dwell_s:
                 on = cand
-            if not spans or spans[-1][2] != on:
-                spans.append([t, t, on])
-            else:
-                spans[-1][1] = t
-        return [(a, b, state) for a, b, state in spans]
+                transitions.append((cand_since, on))
+
+        # The sequence is pre-rendered, so back-date a confirmed change to when
+        # the new state began: the relay clicks at the boundary, not a dwell later.
+        spans: list[tuple[float, float, bool]] = []
+        start = 0.0
+        state = False
+        for change_at, new_state in transitions:
+            if change_at > start:
+                spans.append((start, change_at, state))
+            start = max(start, change_at)
+            state = new_state
+        if duration_s > start:
+            spans.append((start, duration_s, state))
+        return spans
 
 
 def build_policy(dynamics: dict | None) -> DynamicsPolicy | None:

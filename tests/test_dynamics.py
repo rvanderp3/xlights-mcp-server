@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from xlights_mcp.audio.spectrum import SpectrumAnalysis
 from xlights_mcp.sequencer.dynamics import (
     CoverageTier,
@@ -11,11 +14,11 @@ from xlights_mcp.sequencer.dynamics import (
 )
 
 
-def _spectrum(rms):
+def _spectrum(rms, times=None):
     return SpectrumAnalysis(
         duration_seconds=float(len(rms)),
         rms_energy=list(rms),
-        rms_times=[float(i) for i in range(len(rms))],
+        rms_times=list(times) if times is not None else [float(i) for i in range(len(rms))],
     )
 
 
@@ -40,6 +43,18 @@ def test_curve_clamps_outside_range():
     # Act / Assert
     assert curve.level(-5.0) == 0.25
     assert curve.level(99.0) == 0.75
+
+
+def test_short_loud_hit_reaches_top_after_smoothing():
+    # Arrange: realistic ~23 ms frames; one short loud hit in a quiet bed
+    times = [i * 0.023 for i in range(1300)]
+    rms = [0.2] * 1300
+    for i in range(600, 622):
+        rms[i] = 1.0
+    # Act
+    curve = IntensityCurve.from_spectrum(_spectrum(rms, times), smooth_seconds=2.0)
+    # Assert: the loud hit still reaches the top tier (normalize after smoothing)
+    assert curve.level(times[611]) >= 0.9
 
 
 def _policy(**kw):
@@ -90,6 +105,16 @@ def test_relay_dwell_blocks_blip():
     assert all(not on for _, _, on in spans)
 
 
+def test_relay_on_from_start_when_loud():
+    # Arrange: the song opens loud
+    curve = IntensityCurve(times=[0.0, 12.0], levels=[1.0, 1.0])
+    p = _policy(relay_threshold=0.5, relay_hysteresis=0.1, relay_min_dwell_s=2.0)
+    # Act
+    spans = p.relay_spans(curve, duration_s=12.0)
+    # Assert: the relay is on from the start, not after the dwell
+    assert spans[0] == (0.0, 12.0, True)
+
+
 def test_relay_turns_on_and_off_around_a_long_loud_passage():
     # Arrange: quiet, then a sustained loud passage, then quiet
     curve = IntensityCurve(
@@ -99,11 +124,11 @@ def test_relay_turns_on_and_off_around_a_long_loud_passage():
     p = _policy(relay_threshold=0.5, relay_hysteresis=0.1, relay_min_dwell_s=2.0)
     # Act
     spans = p.relay_spans(curve, duration_s=12.0)
-    # Assert: exactly one on-span, after the dwell, ending after the passage
+    # Assert: exactly one on-span, back-dated to the loud passage itself
     on_spans = [(a, b) for a, b, on in spans if on]
     assert len(on_spans) == 1
-    assert 2.5 <= on_spans[0][0] <= 3.5
-    assert 10.5 <= on_spans[0][1] <= 11.5
+    assert 1.0 <= on_spans[0][0] <= 1.5
+    assert 8.8 <= on_spans[0][1] <= 9.4
 
 
 def test_build_policy_none_and_flat_are_none():
@@ -115,3 +140,51 @@ def test_build_policy_dynamic_and_explicit():
     assert build_policy({"preset": "dynamic"}) is not None
     p = build_policy({"preset": "dynamic", "relay_models": ["Border"]})
     assert p.relay_models == ["Border"]
+
+
+def test_curve_from_empty_spectrum():
+    # Arrange / Act
+    curve = IntensityCurve.from_spectrum(SpectrumAnalysis())
+    # Assert
+    assert curve.times == [] and curve.level(0.0) == 0.0
+
+
+def test_relay_spans_empty_for_zero_duration():
+    # Arrange
+    p = _policy()
+    # Act / Assert
+    assert p.relay_spans(IntensityCurve(times=[0.0], levels=[1.0]), duration_s=0.0) == []
+
+
+def test_build_policy_rejects_out_of_range():
+    # Arrange / Act / Assert
+    with pytest.raises(ValidationError):
+        build_policy({"brightness_floor": 150})
+
+
+def test_build_policy_rejects_unsorted_tiers():
+    # Arrange / Act / Assert
+    with pytest.raises(ValidationError):
+        build_policy({"coverage_tiers": [
+            {"max_level": 0.9, "layers": [0]},
+            {"max_level": 0.3, "layers": [0]},
+        ]})
+
+
+def test_build_policy_rejects_empty_layers():
+    # Arrange / Act / Assert
+    with pytest.raises(ValidationError):
+        build_policy({"coverage_tiers": [{"max_level": 0.5, "layers": []}]})
+
+
+def test_coverage_falls_back_when_anchor_names_are_unknown():
+    # Arrange: every named anchor is a typo
+    p = _policy(coverage_tiers=[
+        CoverageTier(max_level=0.2, models=["Typo"], layers=[0]),
+        CoverageTier(max_level=1.01, layers=[0, 1, 2]),
+    ])
+    # Act
+    models, layers = p.coverage(0.1, ["Star", "Tree"])
+    # Assert: the show is never left dead
+    assert models == {"Star", "Tree"}
+    assert layers == {0}

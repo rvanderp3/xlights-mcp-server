@@ -23,6 +23,8 @@ import random
 from itertools import pairwise
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from xlights_mcp.audio.analyzer import SongAnalysis, StemAnalysis, full_analysis
 from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.config import AudioConfig
@@ -415,8 +417,13 @@ def generate_sequence(
     if not show_config.models:
         return {"error": "No models found in show configuration"}
 
+    try:
+        policy = build_policy(dynamics)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        return {"error": f"Invalid dynamics config: {first.get('msg', 'invalid')}"}
+
     analysis = full_analysis(mp3_path, audio_config)
-    policy = build_policy(dynamics)
 
     if mode == "auto":
         return _generate_auto(
@@ -489,6 +496,21 @@ def _tiles(section: SongSection, downbeats: list[float], default_s: float = 2.0)
     ]
 
 
+def _quantize_brightness(brightness: int) -> int:
+    """Snap to 5% steps so adjacent bed tiles merge into one effect."""
+    return max(0, min(100, round(brightness / 5) * 5))
+
+
+def _strip_fades(settings: dict[str, str], keep_in: bool, keep_out: bool) -> dict[str, str]:
+    """Drop the fade-in/out on interior bed runs so a tile boundary is not a blink."""
+    out = dict(settings)
+    if not keep_in:
+        out.pop("T_TEXTCTRL_Fadein", None)
+    if not keep_out:
+        out.pop("T_TEXTCTRL_Fadeout", None)
+    return out
+
+
 def _generate_auto(
     analysis: SongAnalysis,
     show_config: ShowConfig,
@@ -526,6 +548,13 @@ def _generate_auto(
     curve = IntensityCurve.from_spectrum(analysis.spectrum) if policy is not None else None
     excluded: set[str] = set()
     if policy is not None:
+        known = {m.name for m in show_config.models}
+        for field in ("relay_models", "display_models"):
+            names = getattr(policy, field)
+            missing = [n for n in names if n not in known]
+            if missing:
+                logger.warning(f"dynamics: ignoring unknown {field}: {missing}")
+            policy = policy.model_copy(update={field: [n for n in names if n in known]})
         excluded = set(policy.display_models) | set(policy.relay_models)
     pipeline_models = [m for m in show_config.models if m.name not in excluded]
     all_pipeline_names = [m.name for m in pipeline_models]
@@ -563,17 +592,20 @@ def _generate_auto(
         group_rng = random.Random(hash(group_seed + mp3_path.stem))
         stem_data: StemAnalysis = analysis.stem_analysis
 
-        def emit(layer, effect_name, start_ms, end_ms, settings, palette, trim=True):
+        def emit(layer, effect_name, start_ms, end_ms, settings, palette, trim=True,
+                 brightness=None, level=None):
             """Emit an effect, applying coverage/brightness/density when a policy is set."""
             if policy is not None:
-                level = curve.level((start_ms + end_ms) / 2000.0)
+                if level is None:
+                    level = curve.level((start_ms + end_ms) / 2000.0)
                 active_models, active_layers = policy.coverage(level, all_pipeline_names)
                 # Groups are indivisible: any active member means the whole group is on.
                 if layer not in active_layers or not any(n in active_models for n in model_names):
                     return
                 if trim:
                     settings = policy.density(settings, level)
-                    palette = palette.model_copy(update={"brightness": policy.brightness(level)})
+                    b = brightness if brightness is not None else policy.brightness(level)
+                    palette = palette.model_copy(update={"brightness": b})
             for name in model_names:
                 all_effects.append(EffectPlacement(
                     model_name=name, layer=layer, effect_name=effect_name,
@@ -616,8 +648,20 @@ def _generate_auto(
             if policy is None:
                 emit(0, bed_name, section.start_time_ms, section.end_time_ms, bed_settings, palette)
             else:
+                # Merge adjacent tiles in the same brightness bucket into one run, so
+                # the bed does not restart (and fade from black) at every bar line.
+                runs: list[list] = []  # [start_ms, end_ms, brightness, level]
                 for tile_start_ms, tile_end_ms in _tiles(section, downbeats_in_section):
-                    emit(0, bed_name, tile_start_ms, tile_end_ms, bed_settings, palette)
+                    lvl = curve.level((tile_start_ms + tile_end_ms) / 2000.0)
+                    bright = _quantize_brightness(policy.brightness(lvl))
+                    if runs and runs[-1][2] == bright:
+                        runs[-1][1] = tile_end_ms
+                    else:
+                        runs.append([tile_start_ms, tile_end_ms, bright, lvl])
+                for idx, (run_start, run_end, bright, lvl) in enumerate(runs):
+                    settings = _strip_fades(bed_settings, idx == 0, idx == len(runs) - 1)
+                    emit(0, bed_name, run_start, run_end, settings, palette,
+                         brightness=bright, level=lvl)
 
             # --- LAYER 1: Motion (stem-reactive, section-varied) ---
             if use_motion:

@@ -47,8 +47,59 @@ def test_flat_default_matches_legacy(tmp_path, monkeypatch):
     models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
     # Act
     effects = _run(tmp_path, monkeypatch, models, [0.5] * 32, policy=None)
-    # Assert: today's shape — one bed effect for the whole section
-    assert len([e for e in effects if e.layer == 0]) == 1
+    # Assert: today's shape — one bed for the whole section, all three layers present
+    beds = [e for e in effects if e.layer == 0]
+    assert len(beds) == 1
+    assert (beds[0].start_time_ms, beds[0].end_time_ms) == (0, 32000)
+    assert {e.layer for e in effects} == {0, 1, 2}
+
+
+def test_unknown_relay_name_is_ignored(tmp_path, monkeypatch):
+    # Arrange: a relay name that is not in the show
+    models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(relay_models=["Typo"])
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.9] * 32, policy=policy)
+    # Assert: no phantom model element
+    assert all(e.model_name != "Typo" for e in effects)
+
+
+def test_generate_sequence_returns_error_for_bad_dynamics(tmp_path):
+    # Arrange
+    show_dir = tmp_path / "show"
+    show_dir.mkdir()
+    (show_dir / "xlights_rgbeffects.xml").write_text(
+        '<xrgb><models><model name="Tree" DisplayAs="Tree" NumStrings="1" NodesPerString="10"/></models></xrgb>'
+    )
+    song = tmp_path / "song.mp3"
+    song.write_bytes(b"not really audio")
+    # Act
+    result = engine.generate_sequence(song, show_dir, dynamics={"brightness_floor": 150})
+    # Assert: a clean error dict, no exception and no audio analysis
+    assert "error" in result
+
+
+def test_tiles_fall_back_to_default_when_no_downbeats():
+    # Arrange
+    section = SongSection(label="verse", start_time=0.0, end_time=5.0, energy_level=0.5)
+    # Act
+    tiles = engine._tiles(section, [])
+    # Assert
+    assert tiles == [(0, 2000), (2000, 4000), (4000, 5000)]
+
+
+def test_interior_bed_runs_do_not_fade_to_black(tmp_path, monkeypatch):
+    # Arrange: quiet then loud, so the bed forms two runs
+    models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(coverage_tiers=[CoverageTier(max_level=1.01, layers=[0, 1, 2])])
+    # Act
+    beds = sorted([e for e in _run(tmp_path, monkeypatch, models, [0.1] * 16 + [1.0] * 16,
+                                   policy=policy) if e.layer == 0],
+                  key=lambda e: e.start_time_ms)
+    # Assert: runs merged, and interior boundaries do not fade to black
+    assert len(beds) == 2
+    assert "T_TEXTCTRL_Fadeout" not in beds[0].settings
+    assert "T_TEXTCTRL_Fadein" not in beds[-1].settings
 
 
 def test_quiet_tier_lights_only_anchor_and_layer0(tmp_path, monkeypatch):

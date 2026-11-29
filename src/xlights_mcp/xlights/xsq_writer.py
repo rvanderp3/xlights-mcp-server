@@ -104,9 +104,10 @@ def write_xsq(
     palettes_elem = ET.SubElement(root, "ColorPalettes")
     palette_index_map: dict[int, int] = {}  # effect index → palette index
 
-    # Build unique palettes
+    # Build unique palettes — include palettes referenced by effects, so a
+    # per-effect brightness copy is never silently dropped.
     palette_strings: list[str] = []
-    for palette in spec.palettes:
+    for palette in list(spec.palettes) + [e.palette for e in spec.effects if e.palette]:
         ps = palette.to_xlights_string()
         if ps not in palette_strings:
             palette_strings.append(ps)
