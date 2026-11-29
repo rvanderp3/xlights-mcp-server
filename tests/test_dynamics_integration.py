@@ -66,6 +66,20 @@ def test_quiet_tier_lights_only_anchor_and_layer0(tmp_path, monkeypatch):
     assert {e.layer for e in effects} == {0}
 
 
+def test_flat_song_still_lights_anchors(tmp_path, monkeypatch):
+    # Arrange: a song with zero dynamic range, and a graduated anchor set
+    models = [LightModel(name="Star", display_as="Star", pixel_count=50),
+              LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(coverage_tiers=[
+        CoverageTier(max_level=0.2, models=["Star"], layers=[0]),
+        CoverageTier(max_level=1.01, models=None, layers=[0, 1, 2]),
+    ])
+    # Act: constant RMS means percentile normalization collapses to level 0
+    effects = _run(tmp_path, monkeypatch, models, [0.5] * 32, policy=policy)
+    # Assert: the anchor is lit, the show is not dead
+    assert {e.model_name for e in effects} == {"Star"}
+
+
 def test_brightness_tracks_envelope(tmp_path, monkeypatch):
     # Arrange: quiet first half, loud second half
     models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
