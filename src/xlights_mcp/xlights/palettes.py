@@ -12,6 +12,7 @@ class ColorPalette(BaseModel):
     active_colors: list[int] = Field(default_factory=list)  # which palette slots are active
     sparkle_frequency: int = 0
     sparkle_color: str = ""
+    brightness: int = 100  # xLights C_SLIDER_Brightness; 100 = unchanged
 
     def to_xlights_string(self) -> str:
         """Serialize to the xLights palette format string."""
@@ -32,6 +33,9 @@ class ColorPalette(BaseModel):
             parts.append(f"C_SLIDER_SparkleFrequency={self.sparkle_frequency}")
         if self.sparkle_color:
             parts.append(f"C_COLOURPICKERCTRL_SparklesColour={self.sparkle_color}")
+
+        if self.brightness != 100:
+            parts.append(f"C_SLIDER_Brightness={self.brightness}")
 
         return ",".join(parts)
 
