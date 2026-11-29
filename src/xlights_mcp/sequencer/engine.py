@@ -29,6 +29,7 @@ from xlights_mcp.audio.analyzer import SongAnalysis, StemAnalysis, full_analysis
 from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.config import AudioConfig
 from xlights_mcp.sequencer.dynamics import DynamicsPolicy, IntensityCurve, build_policy
+from xlights_mcp.sequencer.media import stage_media_in_show
 from xlights_mcp.xlights.models import LightModel, ShowConfig
 from xlights_mcp.xlights.palettes import ColorPalette, get_theme_palettes
 from xlights_mcp.xlights.show import load_show_config
@@ -937,10 +938,13 @@ def _generate_auto(
                 generate_for_models([model_name], "custom", model_name)
             logger.info("Lyrics unavailable — singing models treated as regular custom models")
 
-    # Build sequence spec
+    # Build sequence spec. Stage the media inside the show folder so the
+    # App-Sandboxed xLights build can read it (files outside its container,
+    # such as Google Drive, render silent).
+    media_file = stage_media_in_show(mp3_path, Path(show_config.show_path))
     spec = SequenceSpec(
         song_title=mp3_path.stem, artist="", album="",
-        media_file=str(mp3_path),
+        media_file=str(media_file),
         duration_ms=analysis.duration_ms, timing_ms=25,
         palettes=all_palettes, effects=all_effects,
         timing_tracks=timing_tracks,
