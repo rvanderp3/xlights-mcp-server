@@ -25,6 +25,7 @@ from pathlib import Path
 from xlights_mcp.audio.analyzer import SongAnalysis, StemAnalysis, full_analysis
 from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.config import AudioConfig
+from xlights_mcp.sequencer.dynamics import DynamicsPolicy, IntensityCurve, build_policy
 from xlights_mcp.xlights.models import LightModel, ShowConfig
 from xlights_mcp.xlights.palettes import ColorPalette, get_theme_palettes
 from xlights_mcp.xlights.show import load_show_config
@@ -396,6 +397,7 @@ def generate_sequence(
     theme: str | None = None,
     audio_config: AudioConfig | None = None,
     vocal_assignments: dict[str, str] | None = None,
+    dynamics: dict | None = None,
 ) -> dict:
     """Generate a complete xLights sequence from a music file.
 
@@ -413,11 +415,12 @@ def generate_sequence(
         return {"error": "No models found in show configuration"}
 
     analysis = full_analysis(mp3_path, audio_config)
+    policy = build_policy(dynamics)
 
     if mode == "auto":
         return _generate_auto(
             analysis, show_config, mp3_path, palette_hint, theme,
-            vocal_assignments=vocal_assignments,
+            vocal_assignments=vocal_assignments, policy=policy,
         )
     elif mode == "guided":
         return _generate_guided_preview(analysis, show_config)
@@ -466,6 +469,25 @@ def preview_sequence_plan(
 # ---------------------------------------------------------------------------
 
 
+def _tiles(section: SongSection, downbeats: list[float], default_s: float = 2.0) -> list[tuple[int, int]]:
+    """Split a section into tiles: bar-aligned where downbeats exist, else default_s."""
+    start, end = section.start_time, section.end_time
+    interior = [t for t in downbeats if start < t < end]
+    boundaries = [start, *interior, end]
+    if len(boundaries) < 3:
+        boundaries = [start]
+        t = start + default_s
+        while t < end:
+            boundaries.append(t)
+            t += default_s
+        boundaries.append(end)
+    return [
+        (int(a * 1000), int(b * 1000))
+        for a, b in zip(boundaries, boundaries[1:])
+        if b > a
+    ]
+
+
 def _generate_auto(
     analysis: SongAnalysis,
     show_config: ShowConfig,
@@ -473,6 +495,7 @@ def _generate_auto(
     palette_hint: str | None,
     theme: str | None,
     vocal_assignments: dict[str, str] | None = None,
+    policy: DynamicsPolicy | None = None,
 ) -> dict:
     """Professional-quality automatic sequence generation.
 
@@ -498,8 +521,16 @@ def _generate_auto(
     section_beats = _precompute_section_beats(analysis)
     section_downbeats = _precompute_section_downbeats(analysis)
 
+    # Amplitude dynamics: a curve plus the models the policy excludes (relay/display).
+    curve = IntensityCurve.from_spectrum(analysis.spectrum) if policy is not None else None
+    excluded: set[str] = set()
+    if policy is not None:
+        excluded = set(policy.display_models) | set(policy.relay_models)
+    pipeline_models = [m for m in show_config.models if m.name not in excluded]
+    all_pipeline_names = [m.name for m in pipeline_models]
+
     # Detect model groups (uses xLights-defined groups, falls back to prefix detection)
-    groups, ungrouped, group_categories = _detect_model_groups(show_config.models, show_config)
+    groups, ungrouped, group_categories = _detect_model_groups(pipeline_models, show_config)
     logger.info(f"Detected {len(groups)} model groups, {len(ungrouped)} ungrouped models")
     for gname, members in groups.items():
         logger.info(f"  Group '{gname}': {[m.name for m in members]}")
@@ -530,6 +561,24 @@ def _generate_auto(
     def generate_for_models(model_names: list[str], cat: str, group_seed: str):
         group_rng = random.Random(hash(group_seed + mp3_path.stem))
         stem_data: StemAnalysis = analysis.stem_analysis
+
+        def emit(layer, effect_name, start_ms, end_ms, settings, palette, trim=True):
+            """Emit an effect, applying coverage/brightness/density when a policy is set."""
+            if policy is not None:
+                level = curve.level((start_ms + end_ms) / 2000.0)
+                active_models, active_layers = policy.coverage(level, all_pipeline_names)
+                # Groups are indivisible: any active member means the whole group is on.
+                if layer not in active_layers or not any(n in active_models for n in model_names):
+                    return
+                if trim:
+                    settings = policy.density(settings, level)
+                    palette = palette.model_copy(update={"brightness": policy.brightness(level)})
+            for name in model_names:
+                all_effects.append(EffectPlacement(
+                    model_name=name, layer=layer, effect_name=effect_name,
+                    start_time_ms=start_ms, end_time_ms=end_ms,
+                    settings=settings, palette=palette,
+                ))
 
         for sec_idx, section in enumerate(analysis.sections):
             is_high = section.energy_level >= HIGH_ENERGY_THRESHOLD
@@ -562,14 +611,12 @@ def _generate_auto(
                 bed_key = group_rng.choice(bed_choices)
 
             bed_settings = _get_settings(bed_key)
-            for name in model_names:
-                all_effects.append(EffectPlacement(
-                    model_name=name, layer=0,
-                    effect_name=_effect_name_from_key(bed_key),
-                    start_time_ms=section.start_time_ms,
-                    end_time_ms=section.end_time_ms,
-                    settings=bed_settings, palette=palette,
-                ))
+            bed_name = _effect_name_from_key(bed_key)
+            if policy is None:
+                emit(0, bed_name, section.start_time_ms, section.end_time_ms, bed_settings, palette)
+            else:
+                for tile_start_ms, tile_end_ms in _tiles(section, downbeats_in_section):
+                    emit(0, bed_name, tile_start_ms, tile_end_ms, bed_settings, palette)
 
             # --- LAYER 1: Motion (stem-reactive, section-varied) ---
             if use_motion:
@@ -603,26 +650,14 @@ def _generate_auto(
                         start_ms = int(downbeats_in_section[j] * 1000)
                         end_ms = int(downbeats_in_section[j + 1] * 1000)
                         motion_pal_idx = (pal_idx + j // 2) % len(palette_pool)
-                        for name in model_names:
-                            all_effects.append(EffectPlacement(
-                                model_name=name, layer=1,
-                                effect_name=_effect_name_from_key(motion_key),
-                                start_time_ms=start_ms, end_time_ms=end_ms,
-                                settings=motion_settings,
-                                palette=palette_pool[motion_pal_idx],
-                            ))
+                        emit(1, _effect_name_from_key(motion_key), start_ms, end_ms,
+                             motion_settings, palette_pool[motion_pal_idx])
                     last_motion_key_per_group[group_seed] = motion_key
                 else:
                     motion_key = group_rng.choice(available)
                     motion_settings = _get_settings(motion_key)
-                    for name in model_names:
-                        all_effects.append(EffectPlacement(
-                            model_name=name, layer=1,
-                            effect_name=_effect_name_from_key(motion_key),
-                            start_time_ms=section.start_time_ms,
-                            end_time_ms=section.end_time_ms,
-                            settings=motion_settings, palette=palette,
-                        ))
+                    emit(1, _effect_name_from_key(motion_key),
+                         section.start_time_ms, section.end_time_ms, motion_settings, palette)
                     last_motion_key_per_group[group_seed] = motion_key
 
             # --- LAYER 2: Accent hits (stem-reactive timing) ---
@@ -657,15 +692,8 @@ def _generate_auto(
                 for j, t in enumerate(accent_times):
                     t_ms = int(t * 1000)
                     accent_pal_idx = (pal_idx + j) % len(palette_pool)
-                    for name in model_names:
-                        all_effects.append(EffectPlacement(
-                            model_name=name, layer=2,
-                            effect_name=_effect_name_from_key(accent_key),
-                            start_time_ms=t_ms,
-                            end_time_ms=t_ms + accent_dur,
-                            settings=accent_settings,
-                            palette=palette_pool[accent_pal_idx],
-                        ))
+                    emit(2, _effect_name_from_key(accent_key), t_ms, t_ms + accent_dur,
+                         accent_settings, palette_pool[accent_pal_idx], trim=False)
 
     # Process grouped models — all members get identical effects
     for group_name, members in groups.items():
@@ -676,6 +704,19 @@ def _generate_auto(
     # Process ungrouped models individually
     for model in ungrouped:
         generate_for_models([model.name], model.model_category, model.name)
+
+    # --- Relay: an explicit on/off timeline on the relay model(s) ---
+    if policy is not None and policy.relay_models and curve is not None:
+        relay_white = ColorPalette(colors=["#FFFFFF"], active_colors=[1])
+        for span_start_s, span_end_s, on in policy.relay_spans(curve, analysis.duration_seconds):
+            for relay_name in policy.relay_models:
+                all_effects.append(EffectPlacement(
+                    model_name=relay_name, layer=0,
+                    effect_name="On" if on else "Off",
+                    start_time_ms=int(span_start_s * 1000),
+                    end_time_ms=int(span_end_s * 1000),
+                    settings={}, palette=relay_white if on else None,
+                ))
 
     # --- Instrument timing tracks from stem onsets ---
     timing_tracks: list[TimingTrack] = []

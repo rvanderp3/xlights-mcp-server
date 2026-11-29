@@ -1,0 +1,121 @@
+"""Integration tests: amplitude dynamics inside auto sequence generation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from xlights_mcp.audio.analyzer import SongAnalysis
+from xlights_mcp.audio.beats import BeatMap
+from xlights_mcp.audio.spectrum import SpectrumAnalysis
+from xlights_mcp.audio.structure import SongSection
+from xlights_mcp.sequencer import engine
+from xlights_mcp.sequencer.dynamics import CoverageTier, DynamicsPolicy
+from xlights_mcp.xlights.models import LightModel, ModelGroup, ShowConfig
+
+BEAT = 0.5
+BEATS = [round(i * BEAT, 3) for i in range(64)]
+DOWNBEATS = BEATS[::4]
+
+
+def _analysis(rms) -> SongAnalysis:
+    return SongAnalysis(
+        file_path="song.mp3",
+        file_name="song.mp3",
+        duration_seconds=32.0,
+        beats=BeatMap(tempo=120.0, beat_times=BEATS, downbeat_times=DOWNBEATS),
+        sections=[SongSection(label="chorus", start_time=0.0, end_time=32.0, energy_level=0.7)],
+        spectrum=SpectrumAnalysis(
+            duration_seconds=32.0,
+            rms_energy=list(rms),
+            rms_times=[float(i) for i in range(len(rms))],
+        ),
+    )
+
+
+def _run(tmp_path, monkeypatch, models, rms, policy=None, groups=None):
+    show = ShowConfig(show_path=str(tmp_path), show_name="test", models=models,
+                      model_groups=groups or [])
+    captured = {}
+    monkeypatch.setattr(engine, "write_xsq", lambda spec, *_: captured.setdefault("spec", spec))
+    engine._generate_auto(_analysis(rms), show, Path(tmp_path) / "song.mp3", None, "christmas",
+                          policy=policy)
+    return captured["spec"].effects
+
+
+def test_flat_default_matches_legacy(tmp_path, monkeypatch):
+    # Arrange: a flat mid-level song, no policy
+    models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.5] * 32, policy=None)
+    # Assert: today's shape — one bed effect for the whole section
+    assert len([e for e in effects if e.layer == 0]) == 1
+
+
+def test_quiet_tier_lights_only_anchor_and_layer0(tmp_path, monkeypatch):
+    # Arrange
+    models = [LightModel(name="Star", display_as="Star", pixel_count=50),
+              LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(coverage_tiers=[
+        CoverageTier(max_level=0.2, models=["Star"], layers=[0]),
+        CoverageTier(max_level=1.01, models=None, layers=[0, 1, 2]),
+    ])
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.05] * 32, policy=policy)
+    # Assert
+    assert {e.model_name for e in effects} == {"Star"}
+    assert {e.layer for e in effects} == {0}
+
+
+def test_brightness_tracks_envelope(tmp_path, monkeypatch):
+    # Arrange: quiet first half, loud second half
+    models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(brightness_floor=20)
+    # Act
+    beds = [e for e in _run(tmp_path, monkeypatch, models, [0.1] * 16 + [1.0] * 16, policy=policy)
+            if e.layer == 0]
+    # Assert: an early tile is dimmer than a late tile
+    early = min(beds, key=lambda e: e.start_time_ms).palette.brightness
+    late = max(beds, key=lambda e: e.start_time_ms).palette.brightness
+    assert early < late
+
+
+def test_relay_off_when_quiet_on_when_loud(tmp_path, monkeypatch):
+    # Arrange: quiet first half, loud second half; Border is the relay
+    models = [LightModel(name="Border", display_as="Single Line", pixel_count=1),
+              LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(relay_models=["Border"], relay_threshold=0.5, relay_min_dwell_s=1.0)
+    # Act
+    border = [e for e in _run(tmp_path, monkeypatch, models, [0.05] * 16 + [1.0] * 16, policy=policy)
+              if e.model_name == "Border"]
+    # Assert: an Off span before an On span
+    names = [e.effect_name for e in sorted(border, key=lambda e: e.start_time_ms)]
+    assert "Off" in names and "On" in names
+    assert names.index("Off") < names.index("On")
+
+
+def test_display_and_relay_excluded_from_rhythmic(tmp_path, monkeypatch):
+    # Arrange
+    models = [LightModel(name="Matrix", display_as="Matrix", pixel_count=3072),
+              LightModel(name="Border", display_as="Single Line", pixel_count=1),
+              LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(display_models=["Matrix"], relay_models=["Border"])
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.9] * 32, policy=policy)
+    # Assert: Matrix has no effects at all
+    assert [e for e in effects if e.model_name == "Matrix"] == []
+
+
+def test_group_stays_synchronized(tmp_path, monkeypatch):
+    # Arrange: a two-member group; only one member is named in the low tier
+    models = [LightModel(name="Cane 1", display_as="Single Line", pixel_count=100),
+              LightModel(name="Cane 2", display_as="Single Line", pixel_count=100)]
+    groups = [ModelGroup(name="Canes", members=["Cane 1", "Cane 2"])]
+    policy = DynamicsPolicy(coverage_tiers=[
+        CoverageTier(max_level=0.5, models=["Cane 1"], layers=[0]),
+        CoverageTier(max_level=1.01, models=None, layers=[0, 1, 2]),
+    ])
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.05] * 32, policy=policy, groups=groups)
+    names = {e.model_name for e in effects}
+    # Assert: both members or neither
+    assert names in ({"Cane 1", "Cane 2"}, set())
