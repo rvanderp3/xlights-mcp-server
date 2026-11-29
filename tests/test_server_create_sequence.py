@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from xlights_mcp import server
 
 
@@ -16,7 +18,7 @@ def test_create_sequence_forwards_dynamics(tmp_path, monkeypatch):
 
     class _Cfg:
         audio = None
-        show_folders = {"christmas": str(show_dir)}
+        show_folders: ClassVar[dict] = {"christmas": str(show_dir)}
 
         def get_show_path(self, name):
             return show_dir

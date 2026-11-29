@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import random
+from itertools import pairwise
 from pathlib import Path
 
 from xlights_mcp.audio.analyzer import SongAnalysis, StemAnalysis, full_analysis
@@ -483,7 +484,7 @@ def _tiles(section: SongSection, downbeats: list[float], default_s: float = 2.0)
         boundaries.append(end)
     return [
         (int(a * 1000), int(b * 1000))
-        for a, b in zip(boundaries, boundaries[1:])
+        for a, b in pairwise(boundaries)
         if b > a
     ]
 

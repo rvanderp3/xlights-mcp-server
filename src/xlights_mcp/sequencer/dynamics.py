@@ -32,7 +32,7 @@ class IntensityCurve(BaseModel):
     @classmethod
     def from_spectrum(
         cls, spectrum: SpectrumAnalysis, smooth_seconds: float = 2.0
-    ) -> "IntensityCurve":
+    ) -> IntensityCurve:
         """Normalize the RMS curve per song (p5 -> 0, p95 -> 1), then smooth."""
         raw = np.asarray(spectrum.rms_energy, dtype=float)
         if raw.size == 0:
@@ -139,7 +139,7 @@ class DynamicsPolicy(BaseModel):
         cand = False
         cand_since = 0.0
         spans: list[list] = []
-        steps = int(round(duration_s / step_s))
+        steps = round(duration_s / step_s)
         for i in range(steps + 1):
             t = i * step_s
             level = curve.level(t)
