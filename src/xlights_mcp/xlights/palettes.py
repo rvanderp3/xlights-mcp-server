@@ -39,6 +39,45 @@ class ColorPalette(BaseModel):
 
         return ",".join(parts)
 
+    @classmethod
+    def from_xlights_string(cls, s: str) -> "ColorPalette":
+        """Parse an xLights palette string (the inverse of to_xlights_string)."""
+        defaults = ["#FFFFFF", "#FF0000", "#00FF00", "#0000FF",
+                    "#FFFF00", "#000000", "#00FFFF", "#FF00FF"]
+        slots: dict[int, str] = {}
+        active: list[int] = []
+        brightness, sparkle_frequency, sparkle_color = 100, 0, ""
+
+        for pair in s.split(","):
+            if "=" not in pair:
+                continue
+            key, _, val = pair.partition("=")
+            key, val = key.strip(), val.strip()
+            if key.startswith("C_BUTTON_Palette"):
+                tail = key[len("C_BUTTON_Palette"):]
+                if tail.isdigit():
+                    slots[int(tail)] = val
+            elif key.startswith("C_CHECKBOX_Palette"):
+                tail = key[len("C_CHECKBOX_Palette"):]
+                if tail.isdigit() and val == "1":
+                    active.append(int(tail))
+            elif key == "C_SLIDER_Brightness" and val.lstrip("-").isdigit():
+                brightness = int(val)
+            elif key == "C_SLIDER_SparkleFrequency" and val.lstrip("-").isdigit():
+                sparkle_frequency = int(val)
+            elif key == "C_COLOURPICKERCTRL_SparklesColour":
+                sparkle_color = val
+
+        colors = [slots.get(i + 1, defaults[i]) for i in range(8)]
+        # Trim trailing slots still holding their default, so short palettes
+        # round-trip back to the same object they were serialized from.
+        while colors and colors[-1] == defaults[len(colors) - 1]:
+            colors.pop()
+
+        return cls(colors=colors, active_colors=active,
+                   sparkle_frequency=sparkle_frequency,
+                   sparkle_color=sparkle_color, brightness=brightness)
+
 
 # Pre-defined theme palettes
 CHRISTMAS_PALETTES = {
