@@ -30,6 +30,7 @@ from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.config import AudioConfig
 from xlights_mcp.sequencer.dynamics import DynamicsPolicy, IntensityCurve, build_policy
 from xlights_mcp.sequencer.media import stage_media_in_show
+from xlights_mcp.sequencer.preserve import find_previous, read_preserved
 from xlights_mcp.xlights.models import LightModel, ShowConfig
 from xlights_mcp.xlights.palettes import ColorPalette, get_theme_palettes
 from xlights_mcp.xlights.show import load_show_config
@@ -402,6 +403,7 @@ def generate_sequence(
     audio_config: AudioConfig | None = None,
     vocal_assignments: dict[str, str] | None = None,
     dynamics: dict | None = None,
+    preserve_from: Path | None = None,
 ) -> dict:
     """Generate a complete xLights sequence from a music file.
 
@@ -430,6 +432,7 @@ def generate_sequence(
         return _generate_auto(
             analysis, show_config, mp3_path, palette_hint, theme,
             vocal_assignments=vocal_assignments, policy=policy,
+            preserve_from=preserve_from,
         )
     elif mode == "guided":
         return _generate_guided_preview(analysis, show_config)
@@ -520,6 +523,7 @@ def _generate_auto(
     theme: str | None,
     vocal_assignments: dict[str, str] | None = None,
     policy: DynamicsPolicy | None = None,
+    preserve_from: Path | None = None,
 ) -> dict:
     """Professional-quality automatic sequence generation.
 
@@ -937,6 +941,30 @@ def _generate_auto(
             for model_name in singing_models:
                 generate_for_models([model_name], "custom", model_name)
             logger.info("Lyrics unavailable — singing models treated as regular custom models")
+
+    # Carry the display model(s) (the Matrix) and any timing track forward from
+    # the previous sequence for this song: they are hand-set in xLights and the
+    # generator deliberately places nothing on them.
+    display_models = set(policy.display_models) if policy else set()
+    if display_models:
+        source = preserve_from or find_previous(Path(show_config.show_path), mp3_path.stem)
+        if source is not None:
+            preserved = read_preserved(source, display_models)
+            all_effects.extend(preserved.effects)
+            tracks_by_name = {t.name: t for t in timing_tracks}
+            for track in preserved.timing_tracks:
+                tracks_by_name[track.name] = track
+            timing_tracks = list(tracks_by_name.values())
+            logger.info(
+                f"Preserved {len(preserved.effects)} display-model effects and "
+                f"{len(preserved.timing_tracks)} timing track(s) from {source.name}"
+            )
+            latest = max((e.end_time_ms for e in preserved.effects), default=0)
+            if latest > analysis.duration_ms:
+                logger.warning(
+                    "Preserved display-model effects run past the song (%.1fs > %.1fs)"
+                    " — kept as-is", latest / 1000, analysis.duration_ms / 1000
+                )
 
     # Build sequence spec. Stage the media inside the show folder so the
     # App-Sandboxed xLights build can read it (files outside its container,

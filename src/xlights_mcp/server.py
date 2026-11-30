@@ -427,6 +427,7 @@ def create_sequence(
     vocal_assignments: dict[str, str] | None = None,
     show_name: str | None = None,
     dynamics: dict | None = None,
+    preserve_from: str | None = None,
 ) -> dict:
     """Create an xLights sequence from a music file.
 
@@ -450,6 +451,9 @@ def create_sequence(
         dynamics: Optional amplitude-dynamics config. None keeps the legacy
             full-brightness output. Pass a preset (e.g. {"preset": "dynamic"})
             plus coverage_tiers, relay_models, display_models, and thresholds.
+        preserve_from: Optional path to a previous .xsq to carry the display
+            model(s)' effects and timing tracks forward from. Defaults to the
+            newest existing sequence for this song in the show folder.
     """
     from xlights_mcp.sequencer.engine import generate_sequence
 
@@ -474,6 +478,7 @@ def create_sequence(
         audio_config=config.audio,
         vocal_assignments=vocal_assignments,
         dynamics=dynamics,
+        preserve_from=Path(preserve_from).expanduser() if preserve_from else None,
     )
     return result
 
