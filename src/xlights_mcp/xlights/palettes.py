@@ -13,6 +13,7 @@ class ColorPalette(BaseModel):
     sparkle_frequency: int = 0
     sparkle_color: str = ""
     brightness: int = 100  # xLights C_SLIDER_Brightness; 100 = unchanged
+    extra: dict[str, str] = Field(default_factory=dict)  # unmodeled keys, kept verbatim
 
     def to_xlights_string(self) -> str:
         """Serialize to the xLights palette format string."""
@@ -37,15 +38,20 @@ class ColorPalette(BaseModel):
         if self.brightness != 100:
             parts.append(f"C_SLIDER_Brightness={self.brightness}")
 
+        # Unmodeled palette keys (chroma, music sparkles, ...) kept verbatim
+        for key, val in self.extra.items():
+            parts.append(f"{key}={val}")
+
         return ",".join(parts)
 
     @classmethod
-    def from_xlights_string(cls, s: str) -> "ColorPalette":
+    def from_xlights_string(cls, s: str) -> ColorPalette:
         """Parse an xLights palette string (the inverse of to_xlights_string)."""
         defaults = ["#FFFFFF", "#FF0000", "#00FF00", "#0000FF",
                     "#FFFF00", "#000000", "#00FFFF", "#FF00FF"]
         slots: dict[int, str] = {}
         active: list[int] = []
+        extra: dict[str, str] = {}
         brightness, sparkle_frequency, sparkle_color = 100, 0, ""
 
         for pair in s.split(","):
@@ -67,6 +73,8 @@ class ColorPalette(BaseModel):
                 sparkle_frequency = int(val)
             elif key == "C_COLOURPICKERCTRL_SparklesColour":
                 sparkle_color = val
+            else:
+                extra[key] = val
 
         colors = [slots.get(i + 1, defaults[i]) for i in range(8)]
         # Trim trailing slots still holding their default, so short palettes
@@ -76,7 +84,7 @@ class ColorPalette(BaseModel):
 
         return cls(colors=colors, active_colors=active,
                    sparkle_frequency=sparkle_frequency,
-                   sparkle_color=sparkle_color, brightness=brightness)
+                   sparkle_color=sparkle_color, brightness=brightness, extra=extra)
 
 
 # Pre-defined theme palettes

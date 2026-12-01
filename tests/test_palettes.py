@@ -14,3 +14,12 @@ def test_palette_reads_colors_checkboxes_and_brightness():
     assert p.colors[:2] == ["#FF0000", "#00FF00"]
     assert p.active_colors == [1]
     assert p.brightness == 35
+
+
+def test_palette_string_preserves_unknown_keys():
+    s = ("C_BUTTON_Palette1=#FF0000,C_CHECKBOX_Palette1=1,"
+         "C_CHECKBOX_Chroma=1,C_CHECKBOX_MusicSparkles=1,C_CHECKBOXBRIGHTNESSLEVEL=2")
+    out = ColorPalette.from_xlights_string(s).to_xlights_string()
+    assert "C_CHECKBOX_Chroma=1" in out
+    assert "C_CHECKBOX_MusicSparkles=1" in out
+    assert "C_CHECKBOXBRIGHTNESSLEVEL=2" in out

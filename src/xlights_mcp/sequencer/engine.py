@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import random
+import xml.etree.ElementTree as ET
 from itertools import pairwise
 from pathlib import Path
 
@@ -30,7 +31,12 @@ from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.config import AudioConfig
 from xlights_mcp.sequencer.dynamics import DynamicsPolicy, IntensityCurve, build_policy
 from xlights_mcp.sequencer.media import stage_media_in_show
-from xlights_mcp.sequencer.preserve import find_previous, read_preserved
+from xlights_mcp.sequencer.preserve import (
+    Preserved,
+    find_previous,
+    merge_timing_tracks,
+    read_preserved,
+)
 from xlights_mcp.xlights.models import LightModel, ShowConfig
 from xlights_mcp.xlights.palettes import ColorPalette, get_theme_palettes
 from xlights_mcp.xlights.show import load_show_config
@@ -416,6 +422,9 @@ def generate_sequence(
     if not show_path or not show_path.exists():
         return {"error": f"Show path not found: {show_path}"}
 
+    if preserve_from is not None and not Path(preserve_from).exists():
+        return {"error": f"preserve_from not found: {preserve_from}"}
+
     show_config = load_show_config(show_path)
     if not show_config.models:
         return {"error": "No models found in show configuration"}
@@ -573,7 +582,7 @@ def _generate_auto(
     # Identify singing models (models with face definitions) — exclude from regular pipeline
     singing_models: dict[str, str] = {}  # model_name → face_definition_name
     singing_model_names: set[str] = set()
-    for m in show_config.models:
+    for m in pipeline_models:
         if m.face_definitions:
             singing_models[m.name] = m.face_definitions[0]
             singing_model_names.add(m.name)
@@ -946,25 +955,36 @@ def _generate_auto(
     # the previous sequence for this song: they are hand-set in xLights and the
     # generator deliberately places nothing on them.
     display_models = set(policy.display_models) if policy else set()
+    preserved_from_name: str | None = None
+    preserved_effects_n = 0
+    preserved_tracks_n = 0
     if display_models:
         source = preserve_from or find_previous(Path(show_config.show_path), mp3_path.stem)
         if source is not None:
-            preserved = read_preserved(source, display_models)
+            try:
+                preserved = read_preserved(source, display_models)
+            except (ET.ParseError, OSError) as exc:
+                logger.warning(f"Ignoring unreadable prior sequence {source}: {exc}")
+                preserved = Preserved()
             all_effects.extend(preserved.effects)
-            tracks_by_name = {t.name: t for t in timing_tracks}
-            for track in preserved.timing_tracks:
-                tracks_by_name[track.name] = track
-            timing_tracks = list(tracks_by_name.values())
+            timing_tracks = merge_timing_tracks(timing_tracks, preserved.timing_tracks)
+            preserved_from_name = source.name
+            preserved_effects_n = len(preserved.effects)
+            preserved_tracks_n = len(preserved.timing_tracks)
             logger.info(
-                f"Preserved {len(preserved.effects)} display-model effects and "
-                f"{len(preserved.timing_tracks)} timing track(s) from {source.name}"
+                f"Preserved {preserved_effects_n} display-model effects and "
+                f"{preserved_tracks_n} timing track(s) from {source.name}"
             )
-            latest = max((e.end_time_ms for e in preserved.effects), default=0)
-            if latest > analysis.duration_ms:
+            if preserved.duration_ms and abs(preserved.duration_ms - analysis.duration_ms) > 50:
                 logger.warning(
-                    "Preserved display-model effects run past the song (%.1fs > %.1fs)"
-                    " — kept as-is", latest / 1000, analysis.duration_ms / 1000
+                    "Song length changed (%.1fs -> %.1fs); preserved Matrix effects keep "
+                    "their original times",
+                    preserved.duration_ms / 1000, analysis.duration_ms / 1000,
                 )
+    elif preserve_from is not None:
+        logger.warning(
+            f"preserve_from={preserve_from} ignored: dynamics has no display_models"
+        )
 
     # Build sequence spec. Stage the media inside the show folder so the
     # App-Sandboxed xLights build can read it (files outside its container,
@@ -1008,6 +1028,9 @@ def _generate_auto(
         "singing_models": list(singing_models.keys()) if has_lyrics else [],
         "vocal_assignments": resolved_assignments if has_lyrics and singing_models else {},
         "message": f"Sequence created: {output_path.name}. Open in xLights to preview and render.",
+        "preserved_from": preserved_from_name,
+        "preserved_effects": preserved_effects_n,
+        "preserved_timing_tracks": preserved_tracks_n,
     }
 
 

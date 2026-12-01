@@ -1,7 +1,7 @@
 import time
 from pathlib import Path
 
-from xlights_mcp.sequencer.preserve import find_previous, read_preserved
+from xlights_mcp.sequencer.preserve import find_previous, merge_timing_tracks, read_preserved
 from xlights_mcp.xlights.models import LightModel, ShowConfig
 from xlights_mcp.xlights.palettes import ColorPalette
 from xlights_mcp.xlights.xsq_writer import (
@@ -67,3 +67,24 @@ def test_no_display_models_reads_nothing(tmp_path):
                         start_time_ms=0, end_time_ms=1000)])
     got = read_preserved(tmp_path / "song.xsq", set())
     assert got.effects == [] and got.timing_tracks == []
+
+
+def test_find_previous_handles_glob_metacharacters(tmp_path):
+    target = tmp_path / "Song [Official Audio].xsq"
+    target.write_text("<x/>")
+    assert find_previous(tmp_path, "Song [Official Audio]") == target
+
+
+def test_find_previous_ignores_a_song_whose_name_starts_with_the_base(tmp_path):
+    (tmp_path / "songbird.xsq").write_text("<x/>")
+    (tmp_path / "song 2.xsq").write_text("<x/>")
+    assert find_previous(tmp_path, "song") is None
+
+
+def test_merge_keeps_generated_tracks_and_adds_new_preserved_ones():
+    generated = [TimingTrack(name="Drums", labels=[[]])]
+    preserved = [TimingTrack(name="Drums", labels=[[]]),
+                 TimingTrack(name="Lyrics", labels=[[]])]
+    merged = merge_timing_tracks(generated, preserved)
+    assert [t.name for t in merged] == ["Drums", "Lyrics"]
+    assert merged[0] is generated[0]

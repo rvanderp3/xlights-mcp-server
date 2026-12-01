@@ -10,6 +10,7 @@ otherwise be lost. `read_preserved` resolves a prior `.xsq`'s ``EffectDB`` and
 
 from __future__ import annotations
 
+import glob
 import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -31,6 +32,18 @@ class Preserved(BaseModel):
 
     effects: list[EffectPlacement] = Field(default_factory=list)
     timing_tracks: list[TimingTrack] = Field(default_factory=list)
+    duration_ms: int = 0
+
+
+def merge_timing_tracks(generated: list[TimingTrack],
+                        preserved: list[TimingTrack]) -> list[TimingTrack]:
+    """Generated tracks win by name; preserved tracks not already present are added.
+
+    Keeps generator-owned tracks (drums/vocals) fresh against the current audio,
+    while still carrying over a hand-made track the generator does not produce.
+    """
+    names = {t.name for t in generated}
+    return list(generated) + [t for t in preserved if t.name not in names]
 
 
 def find_previous(show_path: Path, base_name: str) -> Path | None:
@@ -40,7 +53,8 @@ def find_previous(show_path: Path, base_name: str) -> Path | None:
     song whose name merely starts with the same text.
     """
     candidates = [
-        p for p in show_path.glob(f"{base_name}*.xsq") if _is_for_song(p.stem, base_name)
+        p for p in show_path.glob(f"{glob.escape(base_name)}*.xsq")
+        if _is_for_song(p.stem, base_name)
     ]
     if not candidates:
         return None
@@ -62,6 +76,14 @@ def read_preserved(xsq_path: Path, display_models: set[str]) -> Preserved:
     element_effects = root.find("ElementEffects")
     if element_effects is None:
         return Preserved()
+
+    head = root.find("head")
+    duration_ms = 0
+    if head is not None:
+        try:
+            duration_ms = round(float((head.findtext("sequenceDuration") or "").strip()) * 1000)
+        except ValueError:
+            duration_ms = 0
 
     effect_db = root.find("EffectDB")
     settings_list = [e.text or "" for e in (effect_db if effect_db is not None else [])]
@@ -100,7 +122,7 @@ def read_preserved(xsq_path: Path, display_models: set[str]) -> Preserved:
             ]
             timing_tracks.append(TimingTrack(name=name, labels=labels))
 
-    return Preserved(effects=effects, timing_tracks=timing_tracks)
+    return Preserved(effects=effects, timing_tracks=timing_tracks, duration_ms=duration_ms)
 
 
 def _indexed(items: list[str], ref: str | None) -> str:
