@@ -428,6 +428,8 @@ def create_sequence(
     show_name: str | None = None,
     dynamics: dict | None = None,
     preserve_from: str | None = None,
+    palette: list[str] | None = None,
+    effect_profile: dict | None = None,
 ) -> dict:
     """Create an xLights sequence from a music file.
 
@@ -454,6 +456,13 @@ def create_sequence(
         preserve_from: Optional path to a previous .xsq to carry the display
             model(s)' effects and timing tracks forward from. Defaults to the
             newest existing sequence for this song in the show folder.
+        palette: Optional 2-3 hex colours for the whole song. When set, the
+            song uses this one palette instead of rotating through the theme's
+            palettes.
+        effect_profile: Optional {lean, signature} for the song. ``lean`` is a
+            list of effect families the song draws on (sparkle, ribbon, spiral,
+            plasma, rain, wash, hit); ``signature`` is one effect stamped on the
+            first bars of each chorus, and must belong to a family in ``lean``.
     """
     from xlights_mcp.sequencer.engine import generate_sequence
 
@@ -479,6 +488,8 @@ def create_sequence(
         vocal_assignments=vocal_assignments,
         dynamics=dynamics,
         preserve_from=Path(preserve_from).expanduser() if preserve_from else None,
+        palette=palette,
+        effect_profile=effect_profile,
     )
     return result
 
