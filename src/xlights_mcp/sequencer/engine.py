@@ -30,6 +30,15 @@ from xlights_mcp.audio.analyzer import SongAnalysis, StemAnalysis, full_analysis
 from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.config import AudioConfig
 from xlights_mcp.sequencer.dynamics import DynamicsPolicy, IntensityCurve, build_policy
+from xlights_mcp.sequencer.profile import (
+    BED_EFFECTS,
+    BED_LAYER_KEYS,
+    MOTION_EFFECTS,
+    MOTION_LAYER_KEYS,
+    EffectProfile,
+    build_profile,
+    lean_pool,
+)
 from xlights_mcp.sequencer.media import stage_media_in_show
 from xlights_mcp.sequencer.preserve import (
     Preserved,
@@ -210,27 +219,8 @@ EFFECT_VARIANTS: dict[str, list[dict[str, str]]] = {
 # Model role assignments — what role each model type plays in the show
 # ---------------------------------------------------------------------------
 
-# Background bed effects per model category (Layer 0)
-BED_EFFECTS: dict[str, list[str]] = {
-    "arch": ["ColorWash_slow", "Twinkle_ambient"],
-    "tree": ["Spirals_slow", "Plasma_slow", "ColorWash_cycling"],
-    "single_line": ["ColorWash_slow", "Twinkle_ambient"],
-    "poly_line": ["ColorWash_slow", "Twinkle_ambient"],
-    "window": ["ColorWash_slow", "On_solid"],
-    "custom": ["Twinkle_ambient", "ColorWash_slow", "Butterfly_gentle"],
-    "other": ["ColorWash_slow", "Twinkle_ambient"],
-}
-
-# Mid-layer motion effects per model category (Layer 1) — synced to bars/downbeats
-MOTION_EFFECTS: dict[str, list[str]] = {
-    "arch": ["Chase_from_middle", "Chase_left", "Chase_right", "Chase_bounce"],
-    "tree": ["Spirals_fast", "Spirals_reverse", "Pinwheel_sweep", "Meteors_rain"],
-    "single_line": ["Chase_left", "Chase_right", "Chase_bounce"],
-    "poly_line": ["Chase_left", "Chase_right", "Chase_from_middle"],
-    "window": ["Marquee_default"],
-    "custom": ["Plasma_fast", "Warp_mirror", "Warp_wavy"],
-    "other": ["Chase_from_middle", "ColorWash_fast"],
-}
+# Background bed / motion effects now live in `sequencer.profile`, alongside the
+# effect-family lean that reshapes them per song.
 
 # Accent effects per model category (Layer 2) — on select beats only
 ACCENT_EFFECTS: dict[str, list[str]] = {
@@ -411,6 +401,7 @@ def generate_sequence(
     dynamics: dict | None = None,
     preserve_from: Path | None = None,
     palette: list[str] | None = None,
+    effect_profile: dict | None = None,
 ) -> dict:
     """Generate a complete xLights sequence from a music file.
 
@@ -436,6 +427,11 @@ def generate_sequence(
         first = exc.errors()[0]
         return {"error": f"Invalid dynamics config: {first.get('msg', 'invalid')}"}
 
+    try:
+        profile = build_profile(effect_profile, known_keys=set(EFFECT_VARIANTS))
+    except (ValidationError, ValueError) as exc:
+        return {"error": f"Invalid effect_profile: {exc}"}
+
     analysis = full_analysis(mp3_path, audio_config)
 
     if mode == "auto":
@@ -443,6 +439,7 @@ def generate_sequence(
             analysis, show_config, mp3_path, palette_hint, theme,
             vocal_assignments=vocal_assignments, policy=policy,
             preserve_from=preserve_from, palette=palette,
+            effect_profile=profile,
         )
     elif mode == "guided":
         return _generate_guided_preview(analysis, show_config)
@@ -535,6 +532,7 @@ def _generate_auto(
     policy: DynamicsPolicy | None = None,
     preserve_from: Path | None = None,
     palette: list[str] | None = None,
+    effect_profile: EffectProfile | None = None,
 ) -> dict:
     """Professional-quality automatic sequence generation.
 
@@ -656,10 +654,12 @@ def _generate_auto(
             if bed_override:
                 bed_key = bed_override
             elif is_high:
-                bed_choices = BED_EFFECTS.get(cat, BED_EFFECTS["other"])
+                bed_choices = lean_pool(BED_EFFECTS.get(cat, BED_EFFECTS["other"]),
+                                        BED_LAYER_KEYS, effect_profile)
                 bed_key = "Twinkle_dense" if "Twinkle_ambient" in bed_choices else bed_choices[0]
             else:
-                bed_choices = BED_EFFECTS.get(cat, BED_EFFECTS["other"])
+                bed_choices = lean_pool(BED_EFFECTS.get(cat, BED_EFFECTS["other"]),
+                                        BED_LAYER_KEYS, effect_profile)
                 bed_key = group_rng.choice(bed_choices)
 
             bed_settings = _get_settings(bed_key)
@@ -687,12 +687,15 @@ def _generate_auto(
                 # Pick motion choices based on stem dominance and section type
                 motion_override = sec_config.get("motion_override", {}).get(cat)
                 if motion_override:
-                    motion_choices = motion_override
+                    motion_choices = lean_pool(motion_override, MOTION_LAYER_KEYS, effect_profile)
                 elif stem_data.available and dom_stem in STEM_MOTION_OVERRIDES:
                     stem_motions = STEM_MOTION_OVERRIDES[dom_stem].get(cat)
-                    motion_choices = stem_motions if stem_motions else MOTION_EFFECTS.get(cat, MOTION_EFFECTS["other"])
+                    motion_choices = lean_pool(
+                        stem_motions if stem_motions else MOTION_EFFECTS.get(cat, MOTION_EFFECTS["other"]),
+                        MOTION_LAYER_KEYS, effect_profile)
                 else:
-                    motion_choices = MOTION_EFFECTS.get(cat, MOTION_EFFECTS["other"])
+                    motion_choices = lean_pool(MOTION_EFFECTS.get(cat, MOTION_EFFECTS["other"]),
+                                               MOTION_LAYER_KEYS, effect_profile)
 
                 # Avoid repeating the same motion as the previous section
                 last_key = last_motion_key_per_group.get(group_seed)
@@ -732,7 +735,7 @@ def _generate_auto(
                     # Vocals dominant → skip accents to not compete with faces
                     continue
 
-                accent_choices = stem_accent
+                accent_choices = lean_pool(stem_accent, [], effect_profile)
                 accent_key = group_rng.choice(accent_choices)
                 accent_settings = _get_settings(accent_key)
 
