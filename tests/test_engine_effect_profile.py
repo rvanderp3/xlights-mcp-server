@@ -70,3 +70,48 @@ def test_generate_sequence_returns_error_for_bad_effect_profile(tmp_path):
     song.write_bytes(b"not really audio")
     result = engine.generate_sequence(song, show_dir, effect_profile={"lean": ["nope"]})
     assert "error" in result
+
+
+def _run_sections(tmp_path, monkeypatch, sections, effect_profile, models=None, policy=None):
+    analysis = SongAnalysis(
+        file_path="song.mp3", file_name="song.mp3", duration_seconds=32.0,
+        beats=BeatMap(tempo=120.0, beat_times=BEATS, downbeat_times=DOWNBEATS),
+        sections=sections,
+    )
+    show = ShowConfig(show_path=str(tmp_path), show_name="test",
+                      models=models or [LightModel(name="Tree", display_as="Tree", pixel_count=100)])
+    captured = {}
+    monkeypatch.setattr(engine, "write_xsq", lambda spec, *_: captured.setdefault("spec", spec))
+    profile = build_profile(effect_profile, known_keys=set(engine.EFFECT_VARIANTS))
+    engine._generate_auto(analysis, show, Path(tmp_path) / "song.mp3", None, "christmas",
+                          effect_profile=profile, policy=policy)
+    return captured["spec"].effects
+
+
+def test_signature_is_stamped_on_the_first_two_bars_of_the_chorus_only(tmp_path, monkeypatch):
+    sections = [
+        SongSection(label="intro", start_time=0.0, end_time=8.0, energy_level=0.2),
+        SongSection(label="chorus", start_time=8.0, end_time=24.0, energy_level=0.9),
+        SongSection(label="outro", start_time=24.0, end_time=32.0, energy_level=0.2),
+    ]
+    effects = _run_sections(tmp_path, monkeypatch, sections,
+                            {"lean": ["spiral"], "signature": "Pinwheel_sweep"})
+    # Downbeats every 2 s: the stamp is the two bars starting at 8 s and 10 s.
+    # (The same effect may recur later by the normal variant cycle; the intro and
+    # outro are calm, so nothing runs before the chorus.)
+    pins = sorted(e.start_time_ms for e in effects if e.effect_name == "Pinwheel")
+    assert pins[:2] == [8000, 10000]
+    assert all(t >= 8000 for t in pins)
+
+
+def test_display_model_never_receives_the_signature(tmp_path, monkeypatch):
+    from xlights_mcp.sequencer.dynamics import DynamicsPolicy
+    sections = [SongSection(label="chorus", start_time=0.0, end_time=32.0, energy_level=0.9)]
+    models = [
+        LightModel(name="Tree", display_as="Tree", pixel_count=100),
+        LightModel(name="Matrix", display_as="Matrix", pixel_count=3072),
+    ]
+    effects = _run_sections(tmp_path, monkeypatch, sections,
+                            {"lean": ["spiral"], "signature": "Pinwheel_sweep"},
+                            models=models, policy=DynamicsPolicy(display_models=["Matrix"]))
+    assert all(e.model_name != "Matrix" for e in effects)

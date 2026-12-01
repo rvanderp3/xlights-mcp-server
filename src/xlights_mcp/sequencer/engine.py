@@ -290,6 +290,10 @@ STEM_ACCENT_OVERRIDES: dict[str, list[str]] = {
     "other": ["Shockwave_hit"],
 }
 
+# Signature motif: one motion effect stamped on the first bars of each chorus.
+SIGNATURE_BARS = 2
+SIGNATURE_SECTIONS = frozenset({"chorus", "instrumental"})
+
 # Section-type → effect palette guidance
 SECTION_TYPE_CONFIG: dict[str, dict] = {
     "intro": {"use_motion": False, "use_accents": False, "bed_override": "ColorWash_slow"},
@@ -697,6 +701,16 @@ def _generate_auto(
                     motion_choices = lean_pool(MOTION_EFFECTS.get(cat, MOTION_EFFECTS["other"]),
                                                MOTION_LAYER_KEYS, effect_profile)
 
+                # The song's signature motif stamps the opening bars of a chorus.
+                sig_key = (
+                    effect_profile.signature
+                    if effect_profile
+                    and effect_profile.signature
+                    and section.label in SIGNATURE_SECTIONS
+                    and effect_profile.signature in motion_choices
+                    else None
+                )
+
                 # Avoid repeating the same motion as the previous section
                 last_key = last_motion_key_per_group.get(group_seed)
                 available = [k for k in motion_choices if k != last_key]
@@ -708,10 +722,12 @@ def _generate_auto(
                     bars_per_variant = 2 if is_high else 4
                     variant_idx = 0
                     for j in range(len(downbeats_in_section) - 1):
-                        if j > 0 and j % bars_per_variant == 0:
-                            variant_idx += 1
-
-                        motion_key = available[variant_idx % len(available)]
+                        if sig_key and j < SIGNATURE_BARS:
+                            motion_key = sig_key
+                        else:
+                            if j > 0 and j % bars_per_variant == 0:
+                                variant_idx += 1
+                            motion_key = available[variant_idx % len(available)]
                         motion_settings = _get_settings(motion_key)
 
                         start_ms = int(downbeats_in_section[j] * 1000)
@@ -721,7 +737,7 @@ def _generate_auto(
                              motion_settings, palette_pool[motion_pal_idx])
                     last_motion_key_per_group[group_seed] = motion_key
                 else:
-                    motion_key = group_rng.choice(available)
+                    motion_key = sig_key or group_rng.choice(available)
                     motion_settings = _get_settings(motion_key)
                     emit(1, _effect_name_from_key(motion_key),
                          section.start_time_ms, section.end_time_ms, motion_settings, palette)
