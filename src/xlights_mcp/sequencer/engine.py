@@ -410,6 +410,7 @@ def generate_sequence(
     vocal_assignments: dict[str, str] | None = None,
     dynamics: dict | None = None,
     preserve_from: Path | None = None,
+    palette: list[str] | None = None,
 ) -> dict:
     """Generate a complete xLights sequence from a music file.
 
@@ -441,7 +442,7 @@ def generate_sequence(
         return _generate_auto(
             analysis, show_config, mp3_path, palette_hint, theme,
             vocal_assignments=vocal_assignments, policy=policy,
-            preserve_from=preserve_from,
+            preserve_from=preserve_from, palette=palette,
         )
     elif mode == "guided":
         return _generate_guided_preview(analysis, show_config)
@@ -533,6 +534,7 @@ def _generate_auto(
     vocal_assignments: dict[str, str] | None = None,
     policy: DynamicsPolicy | None = None,
     preserve_from: Path | None = None,
+    palette: list[str] | None = None,
 ) -> dict:
     """Professional-quality automatic sequence generation.
 
@@ -548,6 +550,9 @@ def _generate_auto(
     # Build palette pool
     theme_palettes = get_theme_palettes(theme)
     palette_pool = list(theme_palettes.values())
+    if palette:
+        palette_pool = [ColorPalette(colors=list(palette),
+                                     active_colors=list(range(1, len(palette) + 1)))]
     if not palette_pool:
         palette_pool = [ColorPalette(colors=["#FFFFFF"], active_colors=[1])]
 
