@@ -565,9 +565,10 @@ def _generate_auto(
     section_beats = _precompute_section_beats(analysis)
     section_downbeats = _precompute_section_downbeats(analysis)
 
-    # Amplitude dynamics: a curve plus the models the policy excludes (relay/display).
+    # Amplitude dynamics: a curve plus the models excluded from rhythmic effects.
     curve = IntensityCurve.from_spectrum(analysis.spectrum) if policy is not None else None
     excluded: set[str] = set()
+    fixed_models = {}
     if policy is not None:
         known = {m.name for m in show_config.models}
         for field in ("relay_models", "display_models"):
@@ -576,7 +577,15 @@ def _generate_auto(
             if missing:
                 logger.warning(f"dynamics: ignoring unknown {field}: {missing}")
             policy = policy.model_copy(update={field: [n for n in names if n in known]})
-        excluded = set(policy.display_models) | set(policy.relay_models)
+
+        fixed_models = {
+            name: effect for name, effect in policy.fixed_models.items()
+            if name in known
+        }
+        for name in policy.fixed_models:
+            if name not in known:
+                logger.warning(f"dynamics: ignoring unknown fixed model '{name}'")
+        excluded = set(policy.display_models) | set(policy.relay_models) | set(fixed_models)
     pipeline_models = [m for m in show_config.models if m.name not in excluded]
     all_pipeline_names = [m.name for m in pipeline_models]
 
@@ -793,6 +802,8 @@ def _generate_auto(
         relay_white = ColorPalette(colors=["#FFFFFF"], active_colors=[1])
         for span_start_s, span_end_s, on in policy.relay_spans(curve, analysis.duration_seconds):
             for relay_name in policy.relay_models:
+                if relay_name in fixed_models:
+                    continue
                 all_effects.append(EffectPlacement(
                     model_name=relay_name, layer=0,
                     effect_name="On" if on else "Off",
@@ -800,6 +811,22 @@ def _generate_auto(
                     end_time_ms=int(span_end_s * 1000),
                     settings={}, palette=relay_white if on else None,
                 ))
+
+    # --- Fixed model effects: an explicit full-song color/brightness override ---
+    for model_name, fixed_effect in fixed_models.items():
+        all_effects.append(EffectPlacement(
+            model_name=model_name,
+            layer=0,
+            effect_name="On",
+            start_time_ms=0,
+            end_time_ms=int(analysis.duration_seconds * 1000),
+            settings={},
+            palette=ColorPalette(
+                colors=[fixed_effect.color],
+                active_colors=[1],
+                brightness=fixed_effect.brightness,
+            ),
+        ))
 
     # --- Instrument timing tracks from stem onsets ---
     timing_tracks: list[TimingTrack] = []

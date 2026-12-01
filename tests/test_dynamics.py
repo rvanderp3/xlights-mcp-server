@@ -188,3 +188,29 @@ def test_coverage_falls_back_when_anchor_names_are_unknown():
     # Assert: the show is never left dead
     assert models == {"Star", "Tree"}
     assert layers == {0}
+
+
+def test_fixed_model_effect_accepts_boundary_brightness_values():
+    # Arrange / Act
+    dim = build_policy({"fixed_models": {"Nose": {"color": "#DCEBFF", "brightness": 0}}})
+    bright = build_policy({"fixed_models": {"Nose": {"color": "#FF0000", "brightness": 100}}})
+    # Assert
+    assert dim.fixed_models["Nose"].brightness == 0
+    assert bright.fixed_models["Nose"].color == "#FF0000"
+    assert bright.fixed_models["Nose"].brightness == 100
+
+
+def test_fixed_model_effect_config_defaults_to_empty():
+    assert DynamicsPolicy().fixed_models == {}
+
+
+@pytest.mark.parametrize("brightness", [-1, 101])
+def test_fixed_model_effect_rejects_brightness_outside_zero_to_hundred(brightness):
+    with pytest.raises(ValidationError):
+        build_policy({"fixed_models": {"Nose": {"color": "#FF0000", "brightness": brightness}}})
+
+
+@pytest.mark.parametrize("color", ["FF0000", "#FFF", "#GG0000", "#FF00000"])
+def test_fixed_model_effect_rejects_non_rgb_hex_color(color):
+    with pytest.raises(ValidationError):
+        build_policy({"fixed_models": {"Nose": {"color": color, "brightness": 100}}})

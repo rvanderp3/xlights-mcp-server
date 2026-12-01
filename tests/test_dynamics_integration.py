@@ -184,3 +184,70 @@ def test_group_stays_synchronized(tmp_path, monkeypatch):
     names = {e.model_name for e in effects}
     # Assert: both members or neither
     assert names in ({"Cane 1", "Cane 2"}, set())
+
+
+def test_fixed_model_effect_covers_full_song_independent_of_coverage(tmp_path, monkeypatch):
+    # Arrange: a quiet tier excludes the nose while keeping the tree active
+    models = [LightModel(name="Rudolph Nose", display_as="Single Line", pixel_count=1),
+              LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(
+        fixed_models={"Rudolph Nose": {"color": "#FF0000", "brightness": 100}},
+        coverage_tiers=[CoverageTier(max_level=1.01, models=["Tree"], layers=[0])],
+    )
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.1] * 32, policy=policy)
+    nose = [e for e in effects if e.model_name == "Rudolph Nose"]
+    # Assert: one static full-song effect keeps its exact color and brightness
+    assert len(nose) == 1
+    assert (nose[0].effect_name, nose[0].layer) == ("On", 0)
+    assert (nose[0].start_time_ms, nose[0].end_time_ms) == (0, 32000)
+    assert nose[0].palette.colors == ["#FF0000"]
+    assert nose[0].palette.brightness == 100
+    assert all(e.model_name == "Tree" for e in effects if e.model_name != "Rudolph Nose")
+
+
+def test_fixed_model_effect_wins_over_display_and_relay_roles(tmp_path, monkeypatch):
+    # Arrange: the same model is deliberately configured as both relay and display
+    models = [LightModel(name="Rudolph Nose", display_as="Single Line", pixel_count=1),
+              LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(
+        fixed_models={"Rudolph Nose": {"color": "#DCEBFF", "brightness": 50}},
+        relay_models=["Rudolph Nose"], display_models=["Rudolph Nose"],
+    )
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.1] * 32, policy=policy)
+    nose = [e for e in effects if e.model_name == "Rudolph Nose"]
+    # Assert: no duplicate relay timeline or rhythmic effect
+    assert len(nose) == 1
+    assert (nose[0].effect_name, nose[0].start_time_ms, nose[0].end_time_ms) == ("On", 0, 32000)
+    assert nose[0].palette.colors == ["#DCEBFF"]
+    assert nose[0].palette.brightness == 50
+
+
+def test_unknown_fixed_model_name_is_ignored_with_warning(tmp_path, monkeypatch, caplog):
+    # Arrange: the configured fixed model is missing from the show
+    models = [LightModel(name="Tree", display_as="Tree", pixel_count=100)]
+    policy = DynamicsPolicy(fixed_models={"Typo": {"color": "#FF0000", "brightness": 100}})
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.1] * 32, policy=policy)
+    # Assert: no phantom effect is created and the mistake is visible
+    assert all(e.model_name != "Typo" for e in effects)
+    assert "unknown fixed model 'Typo'" in caplog.text
+
+
+def test_generate_sequence_returns_error_for_invalid_fixed_model_color(tmp_path):
+    # Arrange: invalid dynamics should be rejected before audio analysis
+    show_dir = tmp_path / "show"
+    show_dir.mkdir()
+    (show_dir / "xlights_rgbeffects.xml").write_text(
+        '<xrgb><models><model name="Tree" DisplayAs="Tree" NumStrings="1" NodesPerString="10"/></models></xrgb>'
+    )
+    song = tmp_path / "song.mp3"
+    song.write_bytes(b"not really audio")
+    # Act
+    result = engine.generate_sequence(
+        song, show_dir,
+        dynamics={"fixed_models": {"Nose": {"color": "not-hex", "brightness": 100}}},
+    )
+    # Assert: the tool boundary returns an error result rather than raising
+    assert result["error"].startswith("Invalid dynamics config:")

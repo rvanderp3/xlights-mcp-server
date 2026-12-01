@@ -9,6 +9,7 @@ roles and anchor tiers arrive as data.
 from __future__ import annotations
 
 from itertools import pairwise
+import re
 
 import numpy as np
 from pydantic import BaseModel, Field, field_validator
@@ -93,6 +94,20 @@ DEFAULT_COVERAGE_TIERS: list[CoverageTier] = [
 ]
 
 
+class FixedModelEffect(BaseModel):
+    """A solid RGB color and brightness applied to one model for the whole song."""
+
+    color: str
+    brightness: int = Field(ge=0, le=100)
+
+    @field_validator("color")
+    @classmethod
+    def _rgb_hex_color(cls, color: str) -> str:
+        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+            raise ValueError("color must be a six-digit RGB hex value like #FF0000")
+        return color
+
+
 class DynamicsPolicy(BaseModel):
     """Turns a loudness level into brightness, coverage, density, relay timing."""
 
@@ -101,6 +116,7 @@ class DynamicsPolicy(BaseModel):
     coverage_tiers: list[CoverageTier] = Field(default_factory=list)
     relay_models: list[str] = Field(default_factory=list)
     display_models: list[str] = Field(default_factory=list)
+    fixed_models: dict[str, FixedModelEffect] = Field(default_factory=dict)
     relay_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
     relay_hysteresis: float = Field(default=0.10, ge=0.0, le=1.0)
     relay_min_dwell_s: float = Field(default=2.0, ge=0.0)

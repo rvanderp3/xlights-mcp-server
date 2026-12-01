@@ -453,6 +453,9 @@ def create_sequence(
         dynamics: Optional amplitude-dynamics config. None keeps the legacy
             full-brightness output. Pass a preset (e.g. {"preset": "dynamic"})
             plus coverage_tiers, relay_models, display_models, and thresholds.
+            Optional fixed_models maps model names to {"color": "#RRGGBB",
+            "brightness": 0..100}; each receives one solid full-song On effect,
+            independent of audio dynamics and the song palette.
         preserve_from: Optional path to a previous .xsq to carry the display
             model(s)' effects and timing tracks forward from. Defaults to the
             newest existing sequence for this song in the show folder.
