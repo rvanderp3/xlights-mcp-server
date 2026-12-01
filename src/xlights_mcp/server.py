@@ -455,7 +455,11 @@ def create_sequence(
             plus coverage_tiers, relay_models, display_models, and thresholds.
             Optional fixed_models maps model names to {"color": "#RRGGBB",
             "brightness": 0..100}; each receives one solid full-song On effect,
-            independent of audio dynamics and the song palette.
+            independent of audio dynamics and the song palette. Optional
+            relay_min_on_time_models maps relay model names to minimum On-window
+            durations in seconds (e.g. {"Deer 1": 1.0}). Those models are
+            emitted as binary On/Off windows, with short windows extended to the
+            configured minimum.
         preserve_from: Optional path to a previous .xsq to carry the display
             model(s)' effects and timing tracks forward from. Defaults to the
             newest existing sequence for this song in the show folder.

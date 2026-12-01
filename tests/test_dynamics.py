@@ -190,6 +190,21 @@ def test_coverage_falls_back_when_anchor_names_are_unknown():
     assert layers == {0}
 
 
+def test_relay_min_on_time_models_default_to_empty():
+    assert DynamicsPolicy().relay_min_on_time_models == {}
+
+
+def test_relay_min_on_time_models_accept_per_model_durations():
+    policy = build_policy({"relay_min_on_time_models": {"Deer 1": 1.0}})
+    assert policy.relay_min_on_time_models == {"Deer 1": 1.0}
+
+
+@pytest.mark.parametrize("duration", [0.0, -0.1])
+def test_relay_min_on_time_models_reject_nonpositive_durations(duration):
+    with pytest.raises(ValidationError):
+        build_policy({"relay_min_on_time_models": {"Deer 1": duration}})
+
+
 def test_fixed_model_effect_accepts_boundary_brightness_values():
     # Arrange / Act
     dim = build_policy({"fixed_models": {"Nose": {"color": "#DCEBFF", "brightness": 0}}})

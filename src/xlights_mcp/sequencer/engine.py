@@ -526,6 +526,81 @@ def _strip_fades(settings: dict[str, str], keep_in: bool, keep_out: bool) -> dic
     return out
 
 
+def _apply_relay_min_on_time(
+    effects: list[EffectPlacement],
+    minimum_on_time_models: dict[str, float],
+    duration_ms: int,
+) -> list[EffectPlacement]:
+    """Convert configured relay models to solid On/Off windows with minimum pulses."""
+    if not minimum_on_time_models:
+        return effects
+
+    duration_ms = max(0, duration_ms)
+    relay_white = ColorPalette(colors=["#FFFFFF"], active_colors=[1])
+    replacements: dict[str, list[EffectPlacement]] = {}
+
+    for model_name, minimum_seconds in minimum_on_time_models.items():
+        model_effects = [effect for effect in effects if effect.model_name == model_name]
+        if not model_effects:
+            continue
+
+        minimum_ms = max(1, round(minimum_seconds * 1000))
+        spans: list[tuple[int, int]] = []
+        for effect in model_effects:
+            if effect.effect_name == "Off":
+                continue
+            start = max(0, min(duration_ms, effect.start_time_ms))
+            end = max(start, min(duration_ms, effect.end_time_ms))
+            if end <= start:
+                continue
+            if end - start < minimum_ms:
+                if duration_ms < minimum_ms:
+                    start, end = 0, duration_ms
+                elif start + minimum_ms > duration_ms:
+                    start, end = duration_ms - minimum_ms, duration_ms
+                else:
+                    end = start + minimum_ms
+            spans.append((start, end))
+
+        if not spans:
+            continue
+
+        spans.sort()
+        merged: list[list[int]] = []
+        for start, end in spans:
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+
+        model_output: list[EffectPlacement] = []
+        cursor = 0
+        for start, end in merged:
+            if start > cursor:
+                model_output.append(EffectPlacement(
+                    model_name=model_name, layer=0, effect_name="Off",
+                    start_time_ms=cursor, end_time_ms=start,
+                ))
+            model_output.append(EffectPlacement(
+                model_name=model_name, layer=0, effect_name="On",
+                start_time_ms=start, end_time_ms=end,
+                palette=relay_white,
+            ))
+            cursor = end
+        if cursor < duration_ms:
+            model_output.append(EffectPlacement(
+                model_name=model_name, layer=0, effect_name="Off",
+                start_time_ms=cursor, end_time_ms=duration_ms,
+            ))
+        replacements[model_name] = model_output
+
+    if not replacements:
+        return effects
+    return [effect for effect in effects if effect.model_name not in replacements] + [
+        effect for model_output in replacements.values() for effect in model_output
+    ]
+
+
 def _generate_auto(
     analysis: SongAnalysis,
     show_config: ShowConfig,
@@ -569,6 +644,7 @@ def _generate_auto(
     curve = IntensityCurve.from_spectrum(analysis.spectrum) if policy is not None else None
     excluded: set[str] = set()
     fixed_models = {}
+    relay_min_on_time_models = {}
     if policy is not None:
         known = {m.name for m in show_config.models}
         for field in ("relay_models", "display_models"):
@@ -585,6 +661,17 @@ def _generate_auto(
         for name in policy.fixed_models:
             if name not in known:
                 logger.warning(f"dynamics: ignoring unknown fixed model '{name}'")
+
+        relay_min_on_time_models = {
+            name: seconds
+            for name, seconds in policy.relay_min_on_time_models.items()
+            if name in known and name not in fixed_models
+        }
+        for name in policy.relay_min_on_time_models:
+            if name not in known:
+                logger.warning(f"dynamics: ignoring unknown relay minimum-on model '{name}'")
+            elif name in fixed_models:
+                logger.warning(f"dynamics: fixed effect takes precedence over relay minimum-on model '{name}'")
         excluded = set(policy.display_models) | set(policy.relay_models) | set(fixed_models)
     pipeline_models = [m for m in show_config.models if m.name not in excluded]
     all_pipeline_names = [m.name for m in pipeline_models]
@@ -1036,6 +1123,12 @@ def _generate_auto(
         logger.warning(
             f"preserve_from={preserve_from} ignored: dynamics has no display_models"
         )
+
+    # Relay-controlled props cannot reproduce sub-second effect flicker. Collapse
+    # their generated activity into stable on/off windows with the configured hold.
+    all_effects = _apply_relay_min_on_time(
+        all_effects, relay_min_on_time_models, analysis.duration_ms,
+    )
 
     # Build sequence spec. Stage the media inside the show folder so the
     # App-Sandboxed xLights build can read it (files outside its container,

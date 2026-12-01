@@ -11,6 +11,7 @@ from xlights_mcp.audio.structure import SongSection
 from xlights_mcp.sequencer import engine
 from xlights_mcp.sequencer.dynamics import CoverageTier, DynamicsPolicy
 from xlights_mcp.xlights.models import LightModel, ModelGroup, ShowConfig
+from xlights_mcp.xlights.xsq_writer import EffectPlacement
 
 BEAT = 0.5
 BEATS = [round(i * BEAT, 3) for i in range(64)]
@@ -251,3 +252,40 @@ def test_generate_sequence_returns_error_for_invalid_fixed_model_color(tmp_path)
     )
     # Assert: the tool boundary returns an error result rather than raising
     assert result["error"].startswith("Invalid dynamics config:")
+
+
+def test_minimum_relay_on_time_extends_and_merges_short_windows():
+    # Arrange: two brief triggers collapse into one >=1s pulse; a later trigger stays separate
+    effects = [
+        EffectPlacement(model_name="Deer 1", layer=1, effect_name="SingleStrand",
+                        start_time_ms=200, end_time_ms=250),
+        EffectPlacement(model_name="Deer 1", layer=2, effect_name="Shockwave",
+                        start_time_ms=400, end_time_ms=450),
+        EffectPlacement(model_name="Deer 1", layer=1, effect_name="SingleStrand",
+                        start_time_ms=1700, end_time_ms=1750),
+        EffectPlacement(model_name="Tree", layer=0, effect_name="Color Wash",
+                        start_time_ms=0, end_time_ms=3000),
+    ]
+    # Act
+    output = engine._apply_relay_min_on_time(effects, {"Deer 1": 1.0}, duration_ms=3000)
+    deer = [e for e in output if e.model_name == "Deer 1"]
+    # Assert: output is binary and each active relay window lasts at least 1s
+    assert [(e.effect_name, e.start_time_ms, e.end_time_ms) for e in deer] == [
+        ("Off", 0, 200), ("On", 200, 1400), ("Off", 1400, 1700),
+        ("On", 1700, 2700), ("Off", 2700, 3000),
+    ]
+    assert [e for e in output if e.model_name == "Tree"] == [effects[-1]]
+    assert all(e.palette.colors == ["#FFFFFF"] for e in deer if e.effect_name == "On")
+
+
+def test_minimum_relay_on_time_replaces_rhythmic_deer_effects(tmp_path, monkeypatch):
+    # Arrange: Deer 1 is a one-channel relay model in the normal rhythmic pipeline
+    models = [LightModel(name="Deer 1", display_as="Channel Block", pixel_count=0)]
+    policy = DynamicsPolicy(relay_min_on_time_models={"Deer 1": 1.0})
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.5] * 32, policy=policy)
+    deer = [e for e in effects if e.model_name == "Deer 1"]
+    # Assert: no rhythmic effect families remain on the relay output
+    assert deer
+    assert {e.effect_name for e in deer} <= {"On", "Off"}
+    assert all(e.end_time_ms - e.start_time_ms >= 1000 for e in deer if e.effect_name == "On")
