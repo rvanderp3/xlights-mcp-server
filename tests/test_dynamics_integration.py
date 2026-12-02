@@ -289,3 +289,18 @@ def test_minimum_relay_on_time_replaces_rhythmic_deer_effects(tmp_path, monkeypa
     assert deer
     assert {e.effect_name for e in deer} <= {"On", "Off"}
     assert all(e.end_time_ms - e.start_time_ms >= 1000 for e in deer if e.effect_name == "On")
+
+
+def test_fixed_relay_model_is_on_for_the_full_song(tmp_path, monkeypatch):
+    # Arrange: Deer 1 is both a fixed model and a relay minimum-on model
+    models = [LightModel(name="Deer 1", display_as="Channel Block", pixel_count=0)]
+    policy = DynamicsPolicy(
+        fixed_models={"Deer 1": {"color": "#FFFFFF", "brightness": 100}},
+        relay_min_on_time_models={"Deer 1": 1.0},
+    )
+    # Act
+    effects = _run(tmp_path, monkeypatch, models, [0.5] * 32, policy=policy)
+    deer = [e for e in effects if e.model_name == "Deer 1"]
+    # Assert: the fixed effect wins over the relay minimum-on window
+    assert len(deer) == 1
+    assert (deer[0].effect_name, deer[0].start_time_ms, deer[0].end_time_ms) == ("On", 0, 32000)
