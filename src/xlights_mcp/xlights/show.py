@@ -57,13 +57,21 @@ def model_pixel_count(m) -> int:
     """Pixel count of a <model> element (ElementTree or lxml).
 
     Custom model grids take precedence over the size attributes. Otherwise,
-    checks PixelCount, parm1 x parm2, NumStrings x NodesPerString, and
-    PolyStrings x NodesPerString.
+    checks PixelCount, NumArches x NodesPerArch (Arches), parm1 x parm2,
+    NumStrings x NodesPerString, and PolyStrings x NodesPerString.
     """
     if m.get("DisplayAs") == "Custom":
         count = _custom_model_grid_pixel_count(m)
         if count > 0:
             return count
+
+    if (m.get("DisplayAs") or "") == "Arches":
+        arches, per_arch = m.get("NumArches"), m.get("NodesPerArch")
+        if arches and per_arch:
+            try:
+                return int(arches) * int(per_arch)
+            except ValueError:
+                pass
 
     for a, b in (
         (None, "PixelCount"),

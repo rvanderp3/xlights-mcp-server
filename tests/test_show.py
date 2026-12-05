@@ -32,6 +32,13 @@ class TestModelPixelCount:
         )
         assert model_pixel_count(m) == 332
 
+    def test_xlights_2026_arches(self):
+        # Arches serialise NumArches x NodesPerArch, not NumStrings/NodesPerString
+        m = ET.fromstring(
+            '<model name="Arches" DisplayAs="Arches" NumArches="10" NodesPerArch="25"/>'
+        )
+        assert model_pixel_count(m) == 250
+
     def test_lxml_element(self):
         m = etree.fromstring('<model name="Arch" NumStrings="4" NodesPerString="50"/>')
         assert model_pixel_count(m) == 200
