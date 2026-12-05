@@ -1041,6 +1041,9 @@ def _generate_auto(
                     is_low = section.energy_level < LOW_ENERGY_THRESHOLD
                     pal_idx = sec_idx % len(palette_pool)
                     palette = palette_pool[pal_idx]
+                    if effect_profile is not None and effect_profile.bed_brightness != 100:
+                        palette = palette.model_copy(
+                            update={"brightness": effect_profile.bed_brightness})
 
                     if is_high:
                         bed_key = "Twinkle_dense"

@@ -115,3 +115,46 @@ def test_display_model_never_receives_the_signature(tmp_path, monkeypatch):
                             {"lean": ["spiral"], "signature": "Pinwheel_sweep"},
                             models=models, policy=DynamicsPolicy(display_models=["Matrix"]))
     assert all(e.model_name != "Matrix" for e in effects)
+
+
+def _run_singing(tmp_path, monkeypatch, effect_profile):
+    """Run the singing-face branch (vocal tracks faked) for one Matrix model."""
+    from xlights_mcp.audio.lyrics import LyricTrack, LyricWord, PhonemeEvent
+
+    track = LyricTrack(
+        track_name="Vocals", available=True,
+        words=[LyricWord(word="frosty", start_time=0.0, end_time=1.0)],
+        phonemes=[PhonemeEvent(phoneme="FV", start_time_ms=0, end_time_ms=1000)],
+    )
+    monkeypatch.setattr(engine, "_try_extract_vocal_tracks", lambda *_: [track])
+
+    analysis = SongAnalysis(
+        file_path="song.mp3", file_name="song.mp3", duration_seconds=32.0,
+        beats=BeatMap(tempo=120.0, beat_times=BEATS, downbeat_times=DOWNBEATS),
+        sections=[SongSection(label="chorus", start_time=0.0, end_time=32.0, energy_level=0.9)],
+    )
+    model = LightModel(name="Matrix", display_as="Matrix", pixel_count=3072,
+                       face_definitions=["Snowman"])
+    show = ShowConfig(show_path=str(tmp_path), show_name="test", models=[model])
+    captured = {}
+    monkeypatch.setattr(engine, "write_xsq", lambda spec, *_: captured.setdefault("spec", spec))
+    profile = build_profile(effect_profile, known_keys=set(engine.EFFECT_VARIANTS))
+    engine._generate_auto(analysis, show, Path(tmp_path) / "song.mp3", None, "christmas",
+                          effect_profile=profile, vocal_assignments={"all": "Vocals"})
+    return captured["spec"].effects
+
+
+def test_singing_bed_brightness_dims_the_face_background(tmp_path, monkeypatch):
+    # The layer-0 bed under the Face is halved so the mouth reads against it.
+    effects = _run_singing(tmp_path, monkeypatch,
+                           {"lean": ["ribbon"], "bed_brightness": 50})
+    beds = [e for e in effects if e.model_name == "Matrix" and e.layer == 0]
+    assert beds and all(e.palette.brightness == 50 for e in beds)
+    faces = [e for e in effects if e.effect_name == "Faces"]
+    assert faces and all(e.palette.brightness == 100 for e in faces)
+
+
+def test_singing_bed_brightness_defaults_to_full(tmp_path, monkeypatch):
+    effects = _run_singing(tmp_path, monkeypatch, {"lean": ["ribbon"]})
+    beds = [e for e in effects if e.model_name == "Matrix" and e.layer == 0]
+    assert beds and all(e.palette.brightness == 100 for e in beds)

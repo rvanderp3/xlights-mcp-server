@@ -71,6 +71,10 @@ class EffectProfile(BaseModel):
 
     lean: list[str] = Field(default_factory=list)
     signature: str | None = None
+    # Brightness (0-100) of the layer-0 bed placed under a singing face. A face
+    # has to read against it, so a song can dim the bed without touching the
+    # face itself, which stays at full brightness.
+    bed_brightness: int = Field(default=100, ge=0, le=100)
 
     @field_validator("lean")
     @classmethod
